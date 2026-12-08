@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as Sentry from '@sentry/cloudflare';
-import webpush, { WebPushError } from 'web-push';
+import { sendNotification, WebPushError } from 'web-push';
 import { z } from 'zod';
 import { site } from '../src/app/site';
 import { getUtcDate } from '../src/domain/quiz/daily';
@@ -170,7 +170,7 @@ export class DailyReminder extends DurableObject<DailyReminderEnv> {
     const dailyDate = getUtcDate();
     if (registration.completedDate !== dailyDate) {
       try {
-        await webpush.sendNotification(
+        await sendNotification(
           registration.subscription,
           JSON.stringify(DAILY_REMINDER_MESSAGE),
           {

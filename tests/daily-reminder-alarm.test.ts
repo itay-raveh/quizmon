@@ -3,17 +3,22 @@ import {
   DAILY_REMINDER_MESSAGE,
   VAPID_PUBLIC_KEY,
 } from '@/features/reminders/reminder-config';
-import webpush, { WebPushError } from 'web-push';
+import { sendNotification, WebPushError } from 'web-push';
 import * as Sentry from '@sentry/cloudflare';
 import { DailyReminder } from '../worker/daily-reminder';
 
 vi.mock('@sentry/cloudflare', () => ({ captureException: vi.fn() }));
+vi.mock('web-push', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('web-push')>()),
+  sendNotification: vi.fn(),
+}));
 
 const subscription = {
   endpoint: 'https://example.com/push',
   keys: { auth: 'test-auth', p256dh: 'test-key' },
 };
 const deliveryErrors = [
+  new WebPushError('Rate limited', 429, {}, '', subscription.endpoint),
   new WebPushError('Service unavailable', 503, {}, '', subscription.endpoint),
   new Error('Network unavailable'),
 ];
@@ -41,7 +46,7 @@ const makeReminder = (completedDate?: string, timeZone = 'UTC') => {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-09-08T08:00:00.000Z'));
-  vi.spyOn(webpush, 'sendNotification').mockResolvedValue({
+  vi.mocked(sendNotification).mockReset().mockResolvedValue({
     statusCode: 201,
     headers: {},
     body: '',
@@ -59,7 +64,7 @@ it('does not send or rearm an alarm after a registration was removed', async () 
 
   await reminder.alarm();
 
-  expect(webpush.sendNotification).not.toHaveBeenCalled();
+  expect(sendNotification).not.toHaveBeenCalled();
   expect(storage.setAlarm).not.toHaveBeenCalled();
 });
 
@@ -68,7 +73,7 @@ it('skips a completed daily while keeping the next morning reminder', async () =
 
   await reminder.alarm();
 
-  expect(webpush.sendNotification).not.toHaveBeenCalled();
+  expect(sendNotification).not.toHaveBeenCalled();
   expect(storage.setAlarm).toHaveBeenCalledExactlyOnceWith(nextMorning);
   expect(storage.deleteAll).not.toHaveBeenCalled();
 });
@@ -94,18 +99,16 @@ it.each([
     vi.setSystemTime(new Date(now));
     const completed = makeReminder(utcDate, timeZone);
     await completed.reminder.alarm();
-    expect(webpush.sendNotification).not.toHaveBeenCalled();
+    expect(sendNotification).not.toHaveBeenCalled();
     expect(completed.storage.setAlarm).toHaveBeenCalledExactlyOnceWith(
       Date.parse(nextAlarm),
     );
 
     const otherDate = makeReminder(localDate, timeZone);
     await otherDate.reminder.alarm();
-    expect(webpush.sendNotification).toHaveBeenCalledOnce();
+    expect(sendNotification).toHaveBeenCalledOnce();
     expect(
-      JSON.parse(
-        vi.mocked(webpush.sendNotification).mock.calls[0]![1] as string,
-      ),
+      JSON.parse(vi.mocked(sendNotification).mock.calls[0]![1] as string),
     ).toEqual(DAILY_REMINDER_MESSAGE);
     expect(otherDate.storage.setAlarm).toHaveBeenCalledExactlyOnceWith(
       Date.parse(nextAlarm),
@@ -120,7 +123,7 @@ it.each([undefined, '2026-09-07'])(
 
     await reminder.alarm();
 
-    expect(webpush.sendNotification).toHaveBeenCalledExactlyOnceWith(
+    expect(sendNotification).toHaveBeenCalledExactlyOnceWith(
       subscription,
       JSON.stringify(DAILY_REMINDER_MESSAGE),
       {
@@ -143,7 +146,7 @@ it.each([404, 410])(
   'removes a subscription rejected with HTTP %s',
   async (status) => {
     const { reminder, storage } = makeReminder();
-    vi.mocked(webpush.sendNotification).mockRejectedValue(
+    vi.mocked(sendNotification).mockRejectedValue(
       new WebPushError(
         'Subscription expired',
         status,
@@ -164,7 +167,7 @@ it.each(deliveryErrors)(
   'retries delivery failures without deleting the subscription: %s',
   async (error) => {
     const { reminder, storage } = makeReminder();
-    vi.mocked(webpush.sendNotification).mockRejectedValue(error);
+    vi.mocked(sendNotification).mockRejectedValue(error);
 
     await expect(reminder.alarm()).rejects.toBe(error);
     await expect(reminder.alarm({ retryCount: 4 })).rejects.toBe(error);
@@ -178,7 +181,7 @@ it.each(deliveryErrors)(
   'resumes next morning after the retry budget is exhausted: %s',
   async (error) => {
     const { reminder, storage } = makeReminder();
-    vi.mocked(webpush.sendNotification).mockRejectedValue(error);
+    vi.mocked(sendNotification).mockRejectedValue(error);
 
     await reminder.alarm({ retryCount: 5 });
 
